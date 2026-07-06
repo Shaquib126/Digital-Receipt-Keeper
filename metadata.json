@@ -1,0 +1,6 @@
+{
+  "name": "Digital Receipt Keeper",
+  "description": "SaaS application to manage receipts, track warranties, and send expiry alerts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
