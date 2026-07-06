@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 import fs from 'fs';
 import path from 'path';
 import Receipt from '../models/Receipt.js';
+import { GoogleGenAI } from '@google/genai';
 
 const dataDir = path.join(process.cwd(), 'data');
 const dbFile = path.join(dataDir, 'receipts.json');
@@ -132,3 +133,67 @@ export const deleteReceipt = async (req: Request, res: Response): Promise<void> 
     res.status(500).json({ message: 'Error deleting receipt', error: error.message });
   }
 };
+
+export const extractReceiptDetails = async (req: Request, res: Response): Promise<void> => {
+  try {
+    if (!req.file) {
+      res.status(400).json({ message: 'Receipt image/pdf is required for extraction' });
+      return;
+    }
+
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(500).json({ message: 'GEMINI_API_KEY is not configured.' });
+      return;
+    }
+
+    const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+    
+    let mimeType = req.file.mimetype;
+    let base64Data = '';
+
+    if (req.file.path.startsWith('http')) {
+      // Fetch from Cloudinary
+      const response = await fetch(req.file.path);
+      const arrayBuffer = await response.arrayBuffer();
+      base64Data = Buffer.from(arrayBuffer).toString('base64');
+    } else {
+      // Read local file
+      const fileBuffer = fs.readFileSync(req.file.path);
+      base64Data = fileBuffer.toString('base64');
+    }
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-2.5-flash',
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { text: 'Analyze this receipt and extract the following details in JSON format. Do not use markdown blocks, just raw JSON. Schema: { "itemName": "Main item name or store name", "price": "Total price as a number", "purchaseDate": "YYYY-MM-DD", "warrantyMonths": "Estimate warranty in months if mentioned, else 12" }' },
+            { inlineData: { data: base64Data, mimeType } }
+          ]
+        }
+      ]
+    });
+
+    const resultText = response.text || '{}';
+    let data = {};
+    try {
+      const cleanJson = resultText.replace(/```json/g, '').replace(/```/g, '').trim();
+      data = JSON.parse(cleanJson);
+    } catch (err) {
+      console.error('Failed to parse Gemini response', err, resultText);
+      data = { itemName: 'Unknown Item', price: 0, purchaseDate: new Date().toISOString().split('T')[0], warrantyMonths: 12 };
+    }
+
+    // Since we don't want to actually save the image if it's just extraction, we could clean it up here for local
+    if (!req.file.path.startsWith('http')) {
+       fs.unlinkSync(req.file.path);
+    }
+    
+    res.status(200).json(data);
+  } catch (error: any) {
+    console.error('Extraction Error:', error);
+    res.status(500).json({ message: 'Error extracting receipt details', error: error.message });
+  }
+};
+

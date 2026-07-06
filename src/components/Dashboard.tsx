@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Upload, Search } from 'lucide-react';
+import { Upload, Search, FileText, ArrowRight, Download } from 'lucide-react';
 import { differenceInDays, parseISO } from 'date-fns';
 import { Receipt } from '../types';
 
@@ -51,9 +51,38 @@ export default function Dashboard() {
     }
   };
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const [extracting, setExtracting] = useState(false);
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
-      setFile(e.target.files[0]);
+      const selectedFile = e.target.files[0];
+      setFile(selectedFile);
+      
+      // Auto-extract details
+      setExtracting(true);
+      setError('');
+      try {
+        const formData = new FormData();
+        formData.append('receiptFile', selectedFile);
+        
+        const res = await fetch('/api/receipts/extract', {
+          method: 'POST',
+          body: formData,
+        });
+
+        if (res.ok) {
+          const data = await res.json();
+          if (data.itemName && !itemName) setItemName(data.itemName);
+          if (data.price && !price) setPrice(data.price.toString());
+          if (data.purchaseDate && !purchaseDate) setPurchaseDate(data.purchaseDate);
+          if (data.warrantyMonths && !warrantyMonths) setWarrantyMonths(data.warrantyMonths.toString());
+        }
+      } catch (err: any) {
+        console.error('Failed to extract data', err);
+        // Don't block upload if extraction fails
+      } finally {
+        setExtracting(false);
+      }
     }
   };
 
@@ -120,6 +149,36 @@ export default function Dashboard() {
     r.tags.some(t => t.toLowerCase().includes(searchQuery.toLowerCase()))
   );
 
+  const exportToCsv = () => {
+    if (receipts.length === 0) return;
+
+    const headers = ['Item Name', 'Price', 'Purchase Date', 'Warranty (Months)', 'Expiry Date', 'Tags'];
+    const csvContent = [
+      headers.join(','),
+      ...receipts.map(r => {
+        const row = [
+          `"${r.itemName.replace(/"/g, '""')}"`,
+          r.price,
+          parseISO(r.purchaseDate).toLocaleDateString(),
+          r.warrantyMonths,
+          parseISO(r.expiryDate).toLocaleDateString(),
+          `"${r.tags.join('; ')}"`
+        ];
+        return row.join(',');
+      })
+    ].join('\n');
+
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.setAttribute('href', url);
+    link.setAttribute('download', `receipts_export_${new Date().toISOString().split('T')[0]}.csv`);
+    link.style.visibility = 'hidden';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
   return (
     <div className="flex h-screen w-full bg-white text-zinc-900 font-sans overflow-hidden">
       {/* Sidebar */}
@@ -162,6 +221,18 @@ export default function Dashboard() {
             />
           </div>
           <div className="flex items-center space-x-4">
+            <button 
+              onClick={() => {
+                const form = document.getElementById('upload-form');
+                if (form) form.scrollIntoView({ behavior: 'smooth' });
+                // Also focus the first input
+                const firstInput = document.getElementById('item-name-input');
+                if (firstInput) setTimeout(() => firstInput.focus(), 500);
+              }}
+              className="px-4 py-2 bg-zinc-900 text-white text-sm font-bold rounded-lg hidden sm:block uppercase tracking-wider"
+            >
+              + New Receipt
+            </button>
             <div className="w-10 h-10 bg-zinc-200 rounded-full flex items-center justify-center font-bold">ME</div>
           </div>
         </header>
@@ -182,14 +253,14 @@ export default function Dashboard() {
 
           <div className="grid grid-cols-1 xl:grid-cols-3 gap-8">
             {/* Upload Form */}
-            <div className="bg-white rounded-2xl border border-zinc-200 p-6 h-fit">
+            <div id="upload-form" className="bg-white rounded-2xl border border-zinc-200 p-6 h-fit shrink-0 scroll-mt-24">
               <h2 className="text-xl font-black tracking-tighter uppercase mb-6 flex items-center">
                 <Upload className="w-5 h-5 mr-2 text-zinc-900" /> Add New Receipt
               </h2>
               <form onSubmit={handleSubmit} className="space-y-4">
                 <div>
                   <label className="block text-[10px] font-bold text-zinc-400 uppercase tracking-widest mb-1">Item Name</label>
-                  <input type="text" required value={itemName} onChange={e => setItemName(e.target.value)}
+                  <input id="item-name-input" type="text" required value={itemName} onChange={e => setItemName(e.target.value)}
                     className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-lg focus:ring-2 focus:ring-zinc-900 outline-none transition text-sm font-bold"
                     placeholder="e.g. MacBook Pro" />
                 </div>
@@ -223,7 +294,12 @@ export default function Dashboard() {
                 </div>
 
                 <div>
-                  <label className="block text-[10px] font-bold text-zinc-400 uppercase tracking-widest mb-1">Receipt Image/PDF</label>
+                  <div className="flex justify-between items-center mb-1">
+                    <label className="block text-[10px] font-bold text-zinc-400 uppercase tracking-widest">Receipt Image/PDF</label>
+                    {extracting && (
+                      <span className="text-[10px] font-bold text-blue-500 uppercase tracking-widest animate-pulse">Extracting with AI...</span>
+                    )}
+                  </div>
                   <input type="file" id="file-upload" required onChange={handleFileChange} accept=".jpg,.jpeg,.png,.pdf"
                     className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-lg file:mr-4 file:py-1 file:px-3 file:rounded file:border-0 file:text-[10px] file:uppercase file:font-black file:bg-zinc-900 file:text-white hover:file:bg-zinc-800 transition text-sm font-bold cursor-pointer" />
                 </div>
@@ -237,43 +313,111 @@ export default function Dashboard() {
 
             {/* Receipt Grid */}
             <div className="xl:col-span-2 flex flex-col">
-              <h3 className="text-2xl font-black tracking-tighter uppercase mb-4">LATEST UPLOADS</h3>
+              <div className="flex justify-between items-center mb-4">
+                <h3 className="text-2xl font-black tracking-tighter uppercase">LATEST UPLOADS</h3>
+                <button 
+                  onClick={exportToCsv}
+                  disabled={receipts.length === 0}
+                  className="flex items-center px-3 py-2 bg-white border border-zinc-200 text-zinc-900 font-bold text-[10px] uppercase tracking-widest rounded hover:bg-zinc-50 transition disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <Download className="w-3 h-3 mr-2" />
+                  Export CSV
+                </button>
+              </div>
 
               {loading ? (
-                <div className="text-center py-12 text-zinc-500 font-bold uppercase tracking-widest text-sm">Loading receipts...</div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  {[1, 2, 3, 4].map(n => (
+                    <div key={n} className="bg-white border border-zinc-200 rounded-2xl flex flex-col overflow-hidden animate-pulse">
+                      <div className="h-32 bg-zinc-200"></div>
+                      <div className="p-4 flex-1 flex flex-col">
+                        <div className="flex justify-between items-start mb-2">
+                          <div className="h-5 bg-zinc-200 rounded w-3/4"></div>
+                          <div className="h-4 bg-zinc-200 rounded w-12 shrink-0"></div>
+                        </div>
+                        <div className="flex gap-1 mb-4">
+                          <div className="h-4 bg-zinc-200 rounded w-16"></div>
+                          <div className="h-4 bg-zinc-200 rounded w-12"></div>
+                        </div>
+                        <div className="flex justify-between items-end mt-auto pt-4">
+                          <div className="w-1/2">
+                            <div className="h-2 bg-zinc-200 rounded w-16 mb-2"></div>
+                            <div className="h-4 bg-zinc-200 rounded w-24"></div>
+                          </div>
+                          <div className="w-1/2 flex flex-col items-end">
+                            <div className="h-2 bg-zinc-200 rounded w-16 mb-2"></div>
+                            <div className="w-24 h-1.5 bg-zinc-200 rounded-full mt-1"></div>
+                          </div>
+                        </div>
+                        <div className="mt-4 pt-4 border-t border-zinc-100 flex justify-between items-center">
+                          <div className="h-2 bg-zinc-200 rounded w-24"></div>
+                          <div className="flex space-x-3">
+                            <div className="h-2 bg-zinc-200 rounded w-12"></div>
+                            <div className="h-2 bg-zinc-200 rounded w-10"></div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               ) : filteredReceipts.length === 0 ? (
-                <div className="text-center py-16 bg-white rounded-2xl border border-zinc-200">
-                  <div className="inline-flex items-center justify-center w-12 h-12 rounded-full bg-zinc-100 mb-4">
-                    <Upload className="w-6 h-6 text-zinc-400" />
+                <div className="flex flex-col items-center justify-center py-24 bg-white rounded-2xl border-2 border-dashed border-zinc-200 p-8 text-center">
+                  <div className="relative mb-6">
+                    <div className="absolute -inset-1 bg-zinc-100 rounded-full blur-lg opacity-50"></div>
+                    <div className="relative w-20 h-20 bg-zinc-50 rounded-full border border-zinc-200 flex items-center justify-center">
+                      <FileText className="w-10 h-10 text-zinc-300" />
+                    </div>
                   </div>
-                  <h3 className="text-lg font-black uppercase text-zinc-900 tracking-tighter">No receipts found</h3>
-                  <p className="text-[10px] font-bold text-zinc-400 uppercase tracking-widest mt-1">Upload your first receipt to get started.</p>
+                  <h3 className="text-2xl font-black uppercase text-zinc-900 tracking-tighter mb-2">Vault is Empty</h3>
+                  <p className="text-xs font-bold text-zinc-400 uppercase tracking-widest max-w-sm mb-8 leading-relaxed">
+                    You haven't uploaded any receipts yet. Add your first purchase to start tracking warranty periods and organizing your assets.
+                  </p>
+                  <button 
+                    onClick={() => {
+                      const form = document.getElementById('upload-form');
+                      if (form) form.scrollIntoView({ behavior: 'smooth' });
+                      const firstInput = document.getElementById('item-name-input');
+                      if (firstInput) setTimeout(() => firstInput.focus(), 500);
+                    }}
+                    className="flex items-center px-6 py-3 bg-zinc-900 text-white font-black text-xs uppercase tracking-widest rounded-lg hover:bg-zinc-800 transition group"
+                  >
+                    Add First Receipt
+                    <ArrowRight className="w-4 h-4 ml-2 group-hover:translate-x-1 transition-transform" />
+                  </button>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                   {filteredReceipts.map(receipt => {
                     const daysLeft = differenceInDays(parseISO(receipt.expiryDate), new Date());
-                    const isCritical = daysLeft < 30;
+                    const isExpired = daysLeft < 0;
+                    const isCritical = daysLeft >= 0 && daysLeft < 30;
                     const isWarning = daysLeft >= 30 && daysLeft < 90;
+                    const isGood = daysLeft >= 90;
                     
                     return (
-                    <div key={receipt._id} className={`bg-white border rounded-2xl flex flex-col overflow-hidden ${isCritical ? 'border-red-200' : 'border-zinc-200'}`}>
+                    <div key={receipt._id} className={`bg-white border rounded-2xl flex flex-col overflow-hidden ${isExpired || isCritical ? 'border-red-200' : 'border-zinc-200'}`}>
                       <div className="h-32 bg-zinc-200 flex items-center justify-center text-zinc-400 relative group">
                         <img 
                           src={receipt.imageUrl} 
                           alt={receipt.itemName}
                           className="w-full h-full object-cover"
+                          loading="lazy"
                           onError={(e) => {
                             (e.target as HTMLImageElement).src = 'https://placehold.co/600x400/e4e4e7/a1a1aa?text=Document';
                           }}
                         />
+                        {isExpired && (
+                          <div className="absolute inset-0 bg-red-500/10 flex items-center justify-center">
+                            <span className="px-3 py-1 bg-red-500 text-white font-black text-[10px] tracking-widest rounded-full uppercase">EXPIRED</span>
+                          </div>
+                        )}
                         {isCritical && (
                           <div className="absolute inset-0 bg-red-500/10 flex items-center justify-center">
-                            <span className="px-3 py-1 bg-red-500 text-white font-black text-[10px] tracking-widest rounded-full uppercase">CRITICAL ALERT</span>
+                            <span className="px-3 py-1 bg-red-500 text-white font-black text-[10px] tracking-widest rounded-full uppercase">EXPIRING SOON</span>
                           </div>
                         )}
                         <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition flex items-center justify-center">
-                           <a href={receipt.imageUrl} target="_blank" rel="noopener noreferrer" className="bg-white text-zinc-900 px-4 py-2 rounded font-black text-xs uppercase hover:bg-zinc-100 transition">View Full Receipt</a>
+                           <a href={receipt.imageUrl} target="_blank" rel="noopener noreferrer" className="bg-white text-zinc-900 px-4 py-2 rounded font-black text-xs uppercase hover:bg-zinc-100 transition">View Receipt Image</a>
                         </div>
                       </div>
                       
@@ -299,13 +443,13 @@ export default function Dashboard() {
                             <p className="font-mono text-sm font-bold uppercase">{parseISO(receipt.expiryDate).toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' })}</p>
                           </div>
                           <div className="text-right">
-                            <p className={`text-[10px] font-bold uppercase tracking-widest ${isCritical ? 'text-red-500' : isWarning ? 'text-yellow-500' : 'text-green-500'}`}>
-                              {daysLeft < 0 ? 'Expired' : `${daysLeft} Days Left`}
+                            <p className={`text-[10px] font-bold uppercase tracking-widest ${isExpired || isCritical ? 'text-red-500' : isWarning ? 'text-yellow-500' : 'text-green-500'}`}>
+                              {isExpired ? 'Expired' : `${daysLeft} Days Left`}
                             </p>
                             <div className="w-24 h-1.5 bg-zinc-100 rounded-full mt-1 overflow-hidden">
                               <div 
-                                className={`h-full ${isCritical ? 'bg-red-500' : isWarning ? 'bg-yellow-500' : 'bg-green-500'}`} 
-                                style={{ width: `${Math.max(5, Math.min(100, (daysLeft / (receipt.warrantyMonths * 30)) * 100))}%` }}
+                                className={`h-full ${isExpired || isCritical ? 'bg-red-500' : isWarning ? 'bg-yellow-500' : 'bg-green-500'}`} 
+                                style={{ width: `${isExpired ? 100 : Math.max(5, Math.min(100, (daysLeft / (receipt.warrantyMonths * 30)) * 100))}%` }}
                               ></div>
                             </div>
                           </div>
@@ -313,12 +457,20 @@ export default function Dashboard() {
 
                         <div className="mt-4 pt-4 border-t border-zinc-100 flex justify-between items-center">
                           <p className="text-[10px] font-bold text-zinc-400 uppercase tracking-widest">Purchased {parseISO(receipt.purchaseDate).toLocaleDateString()}</p>
-                          <button 
-                            onClick={() => handleDelete(receipt._id)}
-                            className="text-[10px] font-black text-red-500 uppercase tracking-widest hover:text-red-700 transition"
-                          >
-                            Delete
-                          </button>
+                          <div className="flex space-x-3">
+                            <a 
+                              href={receipt.imageUrl} target="_blank" rel="noopener noreferrer"
+                              className="text-[10px] font-black text-zinc-900 uppercase tracking-widest hover:text-zinc-600 transition"
+                            >
+                              Details
+                            </a>
+                            <button 
+                              onClick={() => handleDelete(receipt._id)}
+                              className="text-[10px] font-black text-red-500 uppercase tracking-widest hover:text-red-700 transition"
+                            >
+                              Delete
+                            </button>
+                          </div>
                         </div>
                       </div>
                     </div>
@@ -329,6 +481,10 @@ export default function Dashboard() {
           </div>
         </div>
       </main>
+
+      <div className="fixed bottom-4 right-6 text-[10px] font-bold text-zinc-900/30 uppercase tracking-widest pointer-events-none z-50">
+        Created by Shaquib Devloper
+      </div>
     </div>
   );
 }

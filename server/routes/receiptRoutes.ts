@@ -1,6 +1,6 @@
 import express from 'express';
 import { getUploadMiddleware } from '../config/cloudinary.js';
-import { uploadReceipt, getReceipts, deleteReceipt } from '../controllers/receiptController.js';
+import { uploadReceipt, getReceipts, deleteReceipt, extractReceiptDetails } from '../controllers/receiptController.js';
 
 const router = express.Router();
 
@@ -19,6 +19,7 @@ const uploadWrapper = (req: express.Request, res: express.Response, next: expres
   }
 };
 
+router.post('/extract', uploadWrapper, extractReceiptDetails);
 router.post('/upload', uploadWrapper, uploadReceipt);
 router.get('/', getReceipts);
 router.delete('/:id', deleteReceipt);
